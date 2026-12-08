@@ -12,12 +12,20 @@ Globo 3D interativo que mostra suas fotos no lugar onde foram tiradas.
 
 Clique em **Importar Fotos** e escolha uma das opções:
 
-1. **Pasta do Google Takeout:** em takeout.google.com, exporte só o Google Fotos
+1. **Arquivo .zip do Google Takeout (mais fácil):** escolha o .zip baixado, sem
+   descompactar. O app abre o .zip no navegador e lê as fotos e os `.json`.
+   Se o Takeout veio em várias partes (`-001.zip`, `-002.zip`), escolha todas juntas.
+2. **Pasta do Google Takeout:** em takeout.google.com, exporte só o Google Fotos
    (de preferência só alguns álbuns), descompacte o `.zip` e escolha a pasta.
    O GPS vem dos arquivos `.json` que o Takeout coloca ao lado de cada foto.
-2. **Fotos soltas:** fotos originais do celular (JPG, PNG, HEIC). O GPS vem do EXIF.
+3. **Fotos soltas:** fotos originais do celular (JPG, PNG, HEIC). O GPS vem do EXIF.
 
 Também dá para arrastar e soltar os arquivos na tela.
+
+Se aparecer "Nenhuma foto encontrada", a mensagem diz o que o navegador recebeu
+(por exemplo, "4 arquivos: 3 .json, 1 .mp4"). Pastas no OneDrive com arquivos
+"somente online" podem chegar com 0 bytes: use "Sempre manter neste dispositivo"
+ou importe o .zip.
 
 Antes de entrar no globo, uma **tela de revisão** agrupa as fotos por dia:
 

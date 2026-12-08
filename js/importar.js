@@ -20,7 +20,7 @@
 const MERGE_RADIUS_KM = 30;        // foto a até 30 km de um destino entra nele
 const NAME_RADIUS_KM = 60;         // dá o nome da cidade conhecida mais próxima até 60 km
 const NEAR_LABEL_KM = 15;          // acima disso o nome vira "Arredores de ..."
-const IMAGE_EXT = /\.(jpe?g|png|webp|gif|heic|heif|tiff?)$/i;
+const IMAGE_EXT = /\.(jpe?g|png|webp|gif|heic|heif|avif|tiff?)$/i;
 const HEIC_EXT = /\.(heic|heif)$/i;
 
 // Pequeno dicionário de cidades para dar nome aos lugares sem depender de
@@ -151,6 +151,31 @@ function folderOf(relativePath) {
   return i === -1 ? '' : relativePath.slice(0, i);
 }
 
+/** Caminho relativo de um arquivo: o que veio de um .zip ou de "selecionar pasta". */
+function relPathOf(file) {
+  return file.atlasPath || file.webkitRelativePath || '';
+}
+
+/**
+ * Resume o que o navegador entregou, para explicar por que nenhuma foto foi
+ * encontrada. Exemplo: "312 arquivos: 280 .json, 32 .mp4; 12 com 0 bytes".
+ */
+function describeFiles(files) {
+  const byExt = new Map();
+  let empty = 0;
+  for (const f of files) {
+    const m = /\.([a-z0-9]{1,6})$/i.exec(f.name);
+    const ext = m ? '.' + m[1].toLowerCase() : '(sem extensão)';
+    byExt.set(ext, (byExt.get(ext) || 0) + 1);
+    if (f.size === 0) empty += 1;
+  }
+  const top = [...byExt.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
+    .map(([ext, n]) => `${n} ${ext}`).join(', ');
+  let text = `${files.length} arquivo${files.length === 1 ? '' : 's'}: ${top}`;
+  if (empty > 0) text += `; ${empty} com 0 bytes`;
+  return { text, empty, byExt };
+}
+
 /** Chave do dia, no fuso local: "2025-06-14". */
 function dayKey(date) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) return 'sem-data';
@@ -271,7 +296,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         try {
           const data = parseTakeoutJson(JSON.parse(await file.text()));
           if (!data) continue;
-          const folder = folderOf(file.webkitRelativePath || '');
+          const folder = folderOf(relPathOf(file));
           byFolderTitle.set(`${folder}/${data.title}`, data);
           byFolderName.set(`${folder}/${photoNameFromJsonName(file.name)}`, data);
         } catch (err) {
@@ -279,7 +304,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
       }
       return file => {
-        const key = `${folderOf(file.webkitRelativePath || '')}/${file.name}`;
+        const key = `${folderOf(relPathOf(file))}/${file.name}`;
         return byFolderTitle.get(key) || byFolderName.get(key) || null;
       };
     }
@@ -334,6 +359,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         url,
         caption: file.name,
         fileName: file.name,
+        size: file.size,
         takenAt,
         dateApprox,
         date: formatPhotoDate(takenAt) + (dateApprox ? ' (data do arquivo)' : ''),
@@ -345,15 +371,71 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       };
     }
 
+    // Abre um .zip do Takeout direto no navegador (sem descompactar no Windows).
+    // Só extrai fotos e .json; vídeos e o resto ficam de fora.
+    async function expandZip(zipFile) {
+      if (typeof zip === 'undefined') {
+        throw new Error('A biblioteca zip.js não carregou (a rede pode estar bloqueando cdn.jsdelivr.net).');
+      }
+      zip.configure({ useWebWorkers: false });
+      const reader = new zip.ZipReader(new zip.BlobReader(zipFile));
+      const entries = await reader.getEntries();
+      const wanted = entries.filter(e => !e.directory && (IMAGE_EXT.test(e.filename) || /\.json$/i.test(e.filename)));
+      const out = [];
+      let skipped = entries.filter(e => !e.directory).length - wanted.length;
+      for (let i = 0; i < wanted.length; i += 1) {
+        const entry = wanted[i];
+        const blob = await entry.getData(new zip.BlobWriter());
+        const name = entry.filename.split('/').pop();
+        const file = new File([blob], name, { lastModified: entry.lastModDate ? entry.lastModDate.getTime() : Date.now() });
+        file.atlasPath = entry.filename;
+        out.push(file);
+        if (i % 10 === 0 || i === wanted.length - 1) {
+          showToast(`Abrindo ${zipFile.name}: ${i + 1} de ${wanted.length} arquivos`, (i + 1) / wanted.length);
+        }
+      }
+      await reader.close();
+      return { files: out, skipped };
+    }
+
     async function handleFiles(fileList) {
-      const files = [...fileList];
-      if (files.length === 0) return;
+      let files = [...fileList];
+      if (files.length === 0) {
+        showToast('O navegador não entregou nenhum arquivo. Tente de novo ou escolha o arquivo .zip do Takeout.');
+        return;
+      }
+
+      // .zip do Takeout: abre aqui mesmo e troca pelo conteúdo.
+      const zips = files.filter(f => /\.zip$/i.test(f.name));
+      let skippedInZip = 0;
+      if (zips.length > 0) {
+        files = files.filter(f => !zips.includes(f));
+        for (const z of zips) {
+          try {
+            const res = await expandZip(z);
+            files.push(...res.files);
+            skippedInZip += res.skipped;
+          } catch (err) {
+            showToast(`Não consegui abrir ${z.name}: ${err.message}`);
+            return;
+          }
+        }
+      }
+
       const images = files.filter(f => IMAGE_EXT.test(f.name) || (f.type || '').startsWith('image/'));
       const jsons = files.filter(f => /\.json$/i.test(f.name));
-      ignoredCount = files.length - images.length - jsons.length;
+      ignoredCount = files.length - images.length - jsons.length + skippedInZip;
 
       if (images.length === 0) {
-        showToast('Nenhuma foto encontrada nesses arquivos. Escolha fotos (JPG, PNG, HEIC) ou a pasta do Google Takeout.');
+        const info = describeFiles(files);
+        let hint = 'Confira se escolheu a pasta certa (ela tem uma subpasta "Google Fotos" ou "Google Photos").';
+        if (info.empty > 0) {
+          hint = 'Arquivos com 0 bytes costumam estar só na nuvem do OneDrive: clique com o botão direito na pasta, escolha "Sempre manter neste dispositivo" e tente de novo, ou importe o arquivo .zip.';
+        } else if (jsons.length > 0) {
+          hint = 'Vieram os .json, mas nenhuma foto: as fotos podem estar em outra parte do Takeout (ex.: o arquivo -002.zip) ou o álbum só tem vídeos.';
+        }
+        showToast(`Nenhuma foto encontrada. Recebi ${info.text}. ${hint}`);
+        console.info('[Atlas 3D] Diagnóstico da importação:', info.text, files.slice(0, 20).map(f => `${relPathOf(f)} (${f.size} bytes)`));
         return;
       }
       if (typeof exifr === 'undefined') {
@@ -405,6 +487,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const parts = [`${total} foto${total === 1 ? '' : 's'} lida${total === 1 ? '' : 's'}`, `${located} com local`];
       if (total - located > 0) parts.push(`${total - located} sem local`);
       if (ignoredCount > 0) parts.push(`${ignoredCount} arquivo(s) ignorado(s), como vídeos`);
+      const empty = reviewItems.filter(it => it.size === 0).length;
+      if (empty > 0) parts.push(`${empty} com 0 bytes: no OneDrive, use "Sempre manter neste dispositivo" ou importe o .zip`);
       $('review-summary').textContent = parts.join(' · ');
       $('review-confirm').textContent = `Adicionar ${chosen} foto${chosen === 1 ? '' : 's'} ao globo`;
       $('review-confirm').disabled = chosen === 0;
@@ -530,6 +614,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // ---------- ligações com a tela ----------
     const fileInput = $('file-input');
     const folderInput = $('folder-input');
+    const zipInput = $('zip-input');
+    $('import-pick-zip').addEventListener('click', () => { $('import-menu').classList.add('hidden'); zipInput.click(); });
+    zipInput.addEventListener('change', () => { handleFiles(zipInput.files); zipInput.value = ''; });
     $('btn-import-local').addEventListener('click', () => {
       $('import-menu').classList.toggle('hidden');
     });
@@ -586,7 +673,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     KNOWN_PLACES, MERGE_RADIUS_KM, haversineKm, isValidCoord, nearestPlace, labelForPoint,
-    parseTakeoutJson, photoNameFromJsonName, folderOf, dayKey, suggestByDay,
+    parseTakeoutJson, photoNameFromJsonName, folderOf, relPathOf, describeFiles, dayKey, suggestByDay,
     groupIntoLocations, formatPeriod, formatPhotoDate
   };
 }

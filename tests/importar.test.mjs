@@ -89,3 +89,21 @@ test('formatPeriod escreve o período em português', () => {
   assert.equal(imp.formatPeriod([new Date(2024, 11, 30), new Date(2025, 0, 2)]), 'Dezembro de 2024 a janeiro de 2025');
   assert.equal(imp.formatPeriod([]), 'Data desconhecida');
 });
+
+test('describeFiles resume extensões e arquivos vazios (diagnóstico)', () => {
+  const files = [
+    { name: 'a.json', size: 10 }, { name: 'b.json', size: 12 }, { name: 'c.MP4', size: 0 }, { name: 'LEIAME', size: 5 }
+  ];
+  const info = imp.describeFiles(files);
+  assert.equal(info.empty, 1);
+  assert.equal(info.byExt.get('.json'), 2);
+  assert.equal(info.byExt.get('.mp4'), 1);
+  assert.match(info.text, /^4 arquivos: 2 \.json/);
+  assert.match(info.text, /1 com 0 bytes$/);
+});
+
+test('relPathOf prefere o caminho de dentro do .zip', () => {
+  assert.equal(imp.relPathOf({ atlasPath: 'Takeout/Google Fotos/a.jpg', webkitRelativePath: '' }), 'Takeout/Google Fotos/a.jpg');
+  assert.equal(imp.relPathOf({ webkitRelativePath: 'Takeout/x/b.jpg' }), 'Takeout/x/b.jpg');
+  assert.equal(imp.relPathOf({}), '');
+});
