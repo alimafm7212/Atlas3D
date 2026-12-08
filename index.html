@@ -16,6 +16,9 @@
   <!-- Globe.gl via CDN (includes Three.js) -->
   <script src="https://unpkg.com/globe.gl@2.32.1/dist/globe.gl.min.js"></script>
 
+  <!-- exifr: lê EXIF/GPS das fotos localmente, sem enviar nada a servidores -->
+  <script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js"></script>
+
   <!-- Google Identity Services (OAuth 2.0 no navegador) -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 
@@ -139,6 +142,24 @@
     .city-marker-wrapper.active .city-marker-label {
       background: rgba(245, 158, 11, 0.95);
     }
+
+    .city-marker-count {
+      margin-left: 6px;
+      padding: 0 6px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.16);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    .city-marker-wrapper.imported .city-marker-dot {
+      background: #34d399;
+      box-shadow: 0 0 14px rgba(52, 211, 153, 0.95);
+    }
+
+    #drop-overlay.visible {
+      display: flex;
+    }
   </style>
 </head>
 <body class="relative w-screen h-screen overflow-hidden bg-slate-950 text-slate-100">
@@ -164,7 +185,35 @@
       </div>
 
       <!-- Controles -->
-      <div class="pointer-events-auto flex items-center gap-2">
+      <div class="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
+        <div class="relative">
+          <button
+            id="btn-import-local"
+            type="button"
+            aria-haspopup="true"
+            title="Ler o GPS das suas fotos (ou de um export do Google Takeout) direto no navegador"
+            class="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-emerald-500/25 hover:bg-emerald-500/35 active:scale-95 backdrop-blur-xl border border-emerald-400/40 text-xs font-semibold text-emerald-100 transition shadow-xl"
+          >
+            <svg class="w-4 h-4 text-emerald-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+            </svg>
+            <span>Importar Fotos</span>
+          </button>
+          <div id="import-menu" class="hidden absolute right-0 mt-2 w-72 p-2 rounded-2xl bg-slate-900/95 backdrop-blur-xl border border-white/15 shadow-2xl z-30">
+            <button id="import-pick-folder" type="button" class="w-full text-left p-3 rounded-xl hover:bg-white/10 transition">
+              <span class="block text-xs font-semibold text-white">Pasta do Google Takeout</span>
+              <span class="block text-[11px] text-slate-400 mt-0.5">Descompacte o .zip e escolha a pasta. O GPS vem dos arquivos .json.</span>
+            </button>
+            <button id="import-pick-files" type="button" class="w-full text-left p-3 rounded-xl hover:bg-white/10 transition">
+              <span class="block text-xs font-semibold text-white">Fotos soltas</span>
+              <span class="block text-[11px] text-slate-400 mt-0.5">JPG, PNG ou HEIC originais do celular. O GPS vem do EXIF.</span>
+            </button>
+            <p class="px-3 pt-2 pb-1 text-[11px] text-slate-500">Dica: dá para arrastar e soltar na tela. Nada sai do seu computador.</p>
+          </div>
+        </div>
+        <input id="file-input" type="file" multiple accept="image/*,.heic,.heif,.json" class="hidden" />
+        <input id="folder-input" type="file" multiple webkitdirectory class="hidden" />
+
         <button
           id="btn-google-photos"
           onclick="openGooglePhotosModal()"
@@ -471,6 +520,66 @@
     </div>
   </div>
 
+  <!-- AVISO DE PROGRESSO DA IMPORTAÇÃO -->
+  <div
+    id="import-toast"
+    role="status"
+    aria-live="polite"
+    class="fixed bottom-4 left-4 right-4 sm:right-auto sm:max-w-md z-40 hidden p-4 rounded-2xl bg-slate-900/90 backdrop-blur-xl border border-white/15 shadow-2xl text-sm text-slate-200"
+  >
+    <div class="flex items-start justify-between gap-3">
+      <p id="import-toast-text" class="leading-relaxed"></p>
+      <button id="import-toast-close" type="button" aria-label="Fechar aviso" class="shrink-0 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+      </button>
+    </div>
+    <div class="mt-3 h-1.5 rounded-full bg-white/10 overflow-hidden">
+      <div id="import-toast-bar" class="h-full w-0 bg-emerald-400 transition-all duration-200"></div>
+    </div>
+  </div>
+
+  <!-- ÁREA DE SOLTAR ARQUIVOS -->
+  <div id="drop-overlay" class="fixed inset-0 z-[60] hidden items-center justify-center bg-emerald-950/70 backdrop-blur-sm pointer-events-none">
+    <div class="px-8 py-6 rounded-3xl border-2 border-dashed border-emerald-300/70 text-emerald-50 text-center">
+      <p class="text-lg font-semibold">Solte as fotos para colocá-las no globo</p>
+      <p class="text-xs text-emerald-200/80 mt-1">Nada sai do seu computador: o GPS é lido aqui no navegador.</p>
+    </div>
+  </div>
+
+  <!-- TELA DE REVISÃO DA IMPORTAÇÃO -->
+  <div
+    id="review-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="review-title"
+    class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/85 backdrop-blur-xl p-3 sm:p-4"
+  >
+    <div class="w-full max-w-2xl rounded-3xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div class="p-5 sm:p-6 border-b border-white/10 flex items-start justify-between gap-4">
+        <div>
+          <h2 id="review-title" class="text-base font-bold text-white">Revisar fotos antes de colocar no globo</h2>
+          <p id="review-summary" class="text-xs text-slate-400 mt-1"></p>
+          <p class="text-[11px] text-slate-500 mt-1 leading-relaxed">
+            Fotos sem GPS recebem o local de outra foto do mesmo dia, quando existe. Troque o local no seletor
+            ou desmarque "Incluir" para deixar a foto de fora.
+          </p>
+        </div>
+        <button id="review-close" type="button" aria-label="Fechar sem importar" class="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+        </button>
+      </div>
+      <div class="px-5 sm:px-6 pt-3 flex gap-2 text-[11px]">
+        <button id="review-all" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300">Incluir todas com local</button>
+        <button id="review-none" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300">Desmarcar todas</button>
+      </div>
+      <ul id="review-list" class="p-5 sm:p-6 space-y-5 overflow-y-auto select-text"></ul>
+      <div class="p-4 sm:p-5 border-t border-white/10 bg-slate-950/80 flex items-center justify-end gap-3">
+        <button id="review-cancel" type="button" class="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-300 transition">Cancelar</button>
+        <button id="review-confirm" type="button" class="px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 text-xs font-semibold text-slate-950 transition">Adicionar ao globo</button>
+      </div>
+    </div>
+  </div>
+
   <!-- JAVASCRIPT -->
   <script>
     const TRAVEL_LOCATIONS = [
@@ -686,16 +795,46 @@
     let currentLightboxPhotoIndex = 0;
     let isAutoRotating = true;
 
-    const FALLBACK_IMAGE_URL = 'https://placehold.co/800x500/0f172a/38bdf8?text=Foto+da+Viagem';
+    // Escapa texto antes de colocá-lo dentro de HTML. Nomes de arquivo e
+    // legendas vêm do usuário (ou do Google) e não podem virar código.
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[ch]));
+    }
+
+    // Imagem reserva desenhada aqui mesmo (SVG em data: URI). Antes era um
+    // link do placehold.co, que redes corporativas costumam bloquear.
+    function fallbackImage(label) {
+      const text = escapeHtml(String(label || 'Foto da viagem').slice(0, 42));
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500" viewBox="0 0 800 500">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c4a6e"/><stop offset="1" stop-color="#0f172a"/></linearGradient></defs>
+        <rect width="800" height="500" fill="url(#g)"/><circle cx="620" cy="150" r="58" fill="#fbbf24" opacity=".85"/>
+        <path d="M0 380 L120 300 L220 350 L340 260 L470 340 L600 280 L800 360 V500 H0Z" fill="#082f49"/>
+        <text x="40" y="455" font-family="Inter,Arial,sans-serif" font-size="30" fill="#e0f2fe">${text}</text></svg>`;
+      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }
+
+    // Texturas: tenta primeiro a pasta local assets/ (funciona offline e em
+    // ambientes que bloqueiam CDNs de imagem); se não existir, usa a CDN.
+    // Aberto via file://, o WebGL recusa imagens locais, então vai direto à CDN.
+    const TEXTURE_CDN = 'https://unpkg.com/three-globe@2.45.7/example/img/';
+    function resolveTexture(fileName) {
+      return new Promise(resolve => {
+        if (window.location.protocol === 'file:') return resolve(TEXTURE_CDN + fileName);
+        const probe = new Image();
+        probe.crossOrigin = 'anonymous';
+        probe.onload = () => resolve('assets/' + fileName);
+        probe.onerror = () => resolve(TEXTURE_CDN + fileName);
+        probe.src = 'assets/' + fileName;
+      });
+    }
 
     function initGlobe() {
       const container = document.getElementById('globe-container');
       if (!container || typeof Globe === 'undefined') return;
 
       globeInstance = Globe()(container)
-        .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg')
-        .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png')
-        .backgroundImageUrl('https://unpkg.com/three-globe/example/img/night-sky.png')
         .showAtmosphere(true)
         .atmosphereColor('#38bdf8')
         .atmosphereAltitude(0.18)
@@ -708,6 +847,14 @@
         .ringMaxRadius(4)
         .ringPropagationSpeed(2.5)
         .ringRepeatPeriod(1100);
+
+      Promise.all([
+        resolveTexture('earth-blue-marble.jpg'),
+        resolveTexture('earth-topology.png'),
+        resolveTexture('night-sky.png')
+      ]).then(([globeUrl, bumpUrl, skyUrl]) => {
+        globeInstance.globeImageUrl(globeUrl).bumpImageUrl(bumpUrl).backgroundImageUrl(skyUrl);
+      });
 
       const controls = globeInstance.controls();
       controls.autoRotate = isAutoRotating;
@@ -737,14 +884,16 @@
 
     function createMarkerElement(location) {
       const wrapper = document.createElement('div');
-      wrapper.className = 'city-marker-wrapper';
+      wrapper.className = 'city-marker-wrapper' + (location.imported ? ' imported' : '');
       wrapper.dataset.cityId = location.id;
+      const count = Array.isArray(location.photos) ? location.photos.length : 0;
 
       wrapper.innerHTML = `
         <span class="city-marker-pulse"></span>
         <span class="city-marker-dot"></span>
-        <span class="city-marker-label">${location.city}</span>
+        <span class="city-marker-label">${escapeHtml(location.city)}<span class="city-marker-count">${count}</span></span>
       `;
+      wrapper.title = `${location.city}: ${count} foto${count === 1 ? '' : 's'}`;
 
       wrapper.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -755,6 +904,19 @@
       });
 
       return wrapper;
+    }
+
+    // O Globe.gl reaproveita os marcadores existentes quando os dados mudam,
+    // então atualizamos o contador de fotos de cada um manualmente.
+    function refreshMarkerCounts() {
+      document.querySelectorAll('.city-marker-wrapper').forEach(el => {
+        const loc = TRAVEL_LOCATIONS.find(item => item.id === el.dataset.cityId);
+        const countEl = el.querySelector('.city-marker-count');
+        if (!loc || !countEl) return;
+        const n = loc.photos.length;
+        countEl.textContent = n;
+        el.title = `${loc.city}: ${n} foto${n === 1 ? '' : 's'}`;
+      });
     }
 
     function renderCityPills() {
@@ -874,7 +1036,9 @@
 
       const photos = Array.isArray(location.photos) ? location.photos : [];
       const panel = document.getElementById('side-panel');
-      document.getElementById('panel-country').textContent = location.country || '';
+      const countryEl = document.getElementById('panel-country');
+      countryEl.textContent = location.country || '';
+      countryEl.classList.toggle('hidden', !location.country);
       document.getElementById('panel-city').textContent = location.city || '';
       document.getElementById('panel-coords').textContent =
         `${Math.abs(location.lat).toFixed(2)}°${location.lat >= 0 ? 'N' : 'S'}, ${Math.abs(location.lng).toFixed(2)}°${location.lng >= 0 ? 'E' : 'O'}`;
@@ -897,12 +1061,11 @@
           card.className = 'group rounded-2xl overflow-hidden bg-white/[0.04] border border-white/10 hover:border-sky-400/40 transition-all duration-300 shadow-lg';
 
           card.innerHTML = `
-            <div class="relative overflow-hidden aspect-[16/10] bg-slate-900 cursor-zoom-in" onclick="openLightbox(${photoIdx})">
+            <div class="relative overflow-hidden aspect-[16/10] bg-slate-900 cursor-zoom-in" data-photo-idx="${photoIdx}">
               <img
-                src="${photo.url}"
-                alt="${photo.caption || ''}"
+                src="${escapeHtml(photo.url)}"
+                alt="${escapeHtml(photo.caption)}"
                 loading="lazy"
-                onerror="this.onerror=null; this.src='${FALLBACK_IMAGE_URL}';"
                 class="w-full h-full object-cover transform group-hover:scale-105 transition-transform duration-500"
               />
               <div class="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-between p-3.5">
@@ -913,14 +1076,20 @@
             </div>
             <div class="p-4">
               <div class="flex items-center justify-between gap-2 mb-1.5">
-                <span class="text-[11px] font-medium text-sky-400">${photo.date || ''}</span>
+                <span class="text-[11px] font-medium text-sky-400">${escapeHtml(photo.date)}</span>
                 <span class="text-[11px] text-slate-500">#${photoIdx + 1}</span>
               </div>
-              <p class="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                ${photo.caption || ''}
+              <p class="text-xs sm:text-sm text-slate-200 leading-relaxed break-words">
+                ${escapeHtml(photo.caption)}
               </p>
             </div>
           `;
+
+          // Eventos ligados por código (e não por onclick="..." no HTML) para
+          // que nenhum texto vindo de arquivos vire código executável.
+          card.querySelector('[data-photo-idx]').addEventListener('click', () => openLightbox(photoIdx));
+          const img = card.querySelector('img');
+          img.addEventListener('error', () => { img.src = fallbackImage(location.city); }, { once: true });
 
           photosContainer.appendChild(card);
         });
@@ -966,11 +1135,11 @@
       const imgEl = document.getElementById('lightbox-img');
       imgEl.onerror = () => {
         imgEl.onerror = null;
-        imgEl.src = FALLBACK_IMAGE_URL;
+        imgEl.src = fallbackImage(location.city);
       };
       imgEl.src = photo.url;
 
-      document.getElementById('lightbox-city').textContent = `${location.city}, ${location.country}`;
+      document.getElementById('lightbox-city').textContent = [location.city, location.country].filter(Boolean).join(', ');
       document.getElementById('lightbox-date').textContent = photo.date || '';
       document.getElementById('lightbox-caption').textContent = photo.caption || '';
       document.getElementById('lightbox-counter').textContent = `${currentLightboxPhotoIndex + 1} / ${photos.length}`;
@@ -1214,6 +1383,11 @@
       }
 
       const coords = await geocodeCityCoords(cityName, countryName);
+      if (!coords) {
+        importedPhotos.forEach(p => URL.revokeObjectURL(p.url));
+        setGPhotosStatus(`Não encontrei a cidade "${cityName}, ${countryName}". Confira o nome e tente de novo. (Antes, o app colocava as fotos em São Paulo sem avisar.)`, true);
+        return;
+      }
 
       const existingIdx = TRAVEL_LOCATIONS.findIndex(
         loc => loc.city.toLowerCase() === cityName.toLowerCase()
@@ -1256,10 +1430,19 @@
           };
         }
       } catch (e) {
-        console.warn('Falha na geocodificação, usando fallback:', e);
+        console.warn('Falha na geocodificação online:', e);
       }
-      return { lat: -23.5505, lng: -46.6333 };
+      // Sem resposta online: tenta o dicionário local de cidades (js/importar.js).
+      if (typeof KNOWN_PLACES !== 'undefined') {
+        const norm = v => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        const hit = KNOWN_PLACES.find(p => norm(p.name) === norm(city));
+        if (hit) return { lat: hit.lat, lng: hit.lng };
+      }
+      return null;
     }
   </script>
+
+  <!-- Importação local (EXIF + Google Takeout). Script clássico para funcionar também via file:// -->
+  <script src="js/importar.js"></script>
 </body>
 </html>
